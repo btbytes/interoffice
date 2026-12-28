@@ -1,0 +1,13 @@
+# Built binaries
+interoffice
+interoffice-*
+dist/
+result
+
+# Local runtime data & snapshots
+board-data/
+*.db
+*.db-wal
+*.db-shm
+*.bak
+operator.token

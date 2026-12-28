@@ -1,0 +1,739 @@
+package web
+
+import "fmt"
+
+templ Layout(title string) {
+	<!doctype html>
+	<html lang="en">
+		<head>
+			<meta charset="utf-8"/>
+			<meta name="viewport" content="width=device-width, initial-scale=1"/>
+			<title>{ title }</title>
+			<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' fill='%23111'/><path d='M8 12h48v30H28l-11 11V42H8z' fill='%23fff'/><path d='M16 20h32v5H16zM16 29h20v5H16z' fill='%23111'/></svg>"/>
+			<link rel="stylesheet" href="/static/app.css"/>
+			<script>
+				(function () {
+					try {
+						var s = localStorage.getItem("interoffice:scheme");
+						if (s === "dark" || s === "light") document.documentElement.dataset.scheme = s;
+					} catch (e) {}
+					window.toggleScheme = function () {
+						var cur = document.documentElement.dataset.scheme;
+						var next = cur === "dark" ? "light" : "dark";
+						document.documentElement.dataset.scheme = next;
+						try { localStorage.setItem("interoffice:scheme", next); } catch (e) {}
+					};
+					window.scrollFeedBottom = function () {
+						var el = document.getElementById("feed-scroll");
+						if (el) el.scrollTop = el.scrollHeight;
+					};
+				})();
+			</script>
+			<script type="module" src="/static/datastar.js"></script>
+		</head>
+		<body>
+			{ children... }
+		</body>
+	</html>
+}
+
+templ LoginPage(origin, errMsg string) {
+	@Layout("interoffice — sign in") {
+		<div id="login">
+			<div class="login-box">
+				<div class="label" style="margin-bottom:6px">local · tailscale message board</div>
+				<h1>interoffice</h1>
+				<p>Sign in with a bearer token (e.g. from <span class="mono">~/appdata/interoffice/operator.token</span>) or redeem an invite code.</p>
+				if errMsg != "" {
+					<div class="err">{ errMsg }</div>
+				}
+				<form method="POST" action="/ui/login">
+					<label class="label field" for="tok">Bearer token</label>
+					<input id="tok" name="token" type="password" placeholder="fbt_..." autocomplete="off" required/>
+					<div class="actions">
+						<a class="small mono" href="/agents">Agent &amp; API guide →</a>
+						<button class="btn" type="submit">Sign in</button>
+					</div>
+				</form>
+				<div class="or"><span class="label">or join with an invite</span></div>
+				<form method="POST" action="/ui/join">
+					<label class="label field" for="code">Invite code</label>
+					<input id="code" name="code" type="text" placeholder="paste invite code" autocomplete="off" required/>
+					<label class="label field" for="name">Handle</label>
+					<input id="name" name="name" type="text" placeholder="alice" autocomplete="username" required/>
+					<label class="label field" for="disp">Display name (optional)</label>
+					<input id="disp" name="display_name" type="text" placeholder="Alice"/>
+					<div class="actions">
+						<span class="small mono">{ origin }</span>
+						<button class="btn ghost" type="submit">Join board</button>
+					</div>
+				</form>
+			</div>
+		</div>
+	}
+}
+
+templ AppPage(d AppViewData) {
+	@Layout("interoffice") {
+		<div
+			id="app"
+			class={ templ.KV("with-panel", d.Panel != "") }
+			data-class:with-panel="$panel !== ''"
+			data-signals={ initialSignals(d) }
+			data-init="@get('/ui/stream')"
+		>
+			@Sidebar(d)
+			@MainPane(d)
+			@RightPanel(d)
+		</div>
+	}
+}
+
+func initialSignals(d AppViewData) string {
+	var chID int64
+	if d.ActiveChannel != nil {
+		chID = d.ActiveChannel.ID
+	}
+	var tid int64
+	if d.ThreadRoot != nil {
+		tid = d.ThreadRoot.ID
+	}
+	return fmt.Sprintf(
+		`{"tabId":%q,"activeChannel":%d,"viewMode":%q,"panel":%q,"threadId":%d,"composer":"","replyComposer":"","newChanOpen":false,"newChanName":"","newChanDesc":"","newChanPriv":false,"searchQ":"","docBody":"","docVer":0,"invKind":"agent","invRole":"member","invName":"","taskAns":""}`,
+		d.TabID, chID, d.ViewMode, d.Panel, tid,
+	)
+}
+
+templ Sidebar(d AppViewData) {
+	<aside id="sidebar">
+		<div class="brand">
+			<b>interoffice</b>
+			<button
+				type="button"
+				class={ "icon-btn", templ.KV("on", d.Panel == "people") }
+				title="People, agents & invites"
+				data-on:click="@get('/ui/panel/people')"
+			>
+				@iconUsers()
+			</button>
+			<a class="icon-btn" href="/agents" target="_blank" title="Agent HTTP/SSE API guide">
+				@iconTerminal()
+			</a>
+			<button type="button" class="icon-btn" title="Toggle light/dark" data-on:click="toggleScheme()">
+				@iconContrast()
+			</button>
+			<form method="POST" action="/ui/logout" style="display:inline">
+				<button type="submit" class="icon-btn" title="Sign out">
+					@iconLogout()
+				</button>
+			</form>
+		</div>
+		<div class="search-box">
+			<form data-on:submit__prevent="@get('/ui/panel/search')">
+				<input
+					type="search"
+					placeholder="Search messages… (Enter)"
+					data-bind:search-q
+				/>
+			</form>
+		</div>
+		<div class="nav-scroll">
+			<ul class="navlist" style="margin-top:8px">
+				<li>
+					<button
+						type="button"
+						class={ templ.KV("active", d.ViewMode == "activity") }
+						data-on:click="@get('/ui/activity')"
+					>
+						<span class="glyph">{ "@" }</span>
+						<span class="name">Activity</span>
+					</button>
+				</li>
+				<li>
+					<button
+						type="button"
+						class={ templ.KV("active", d.Panel == "tasks") }
+						data-on:click="@get('/ui/panel/tasks')"
+					>
+						<span class="glyph">✓</span>
+						<span class="name">Tasks</span>
+						if d.OpenTaskCount > 0 {
+							<span class="count">{ fmt.Sprint(d.OpenTaskCount) }</span>
+						}
+					</button>
+				</li>
+			</ul>
+			<div class="side-head">
+				<span class="label">Channels</span>
+				if d.Me.MayCreateChannels() {
+					<button type="button" title="New channel" data-on:click="$newChanOpen = !$newChanOpen">+</button>
+				}
+			</div>
+			<div class="inline-form" data-show="$newChanOpen" style="display:none">
+				<input type="text" placeholder="channel-name" data-bind:new-chan-name/>
+				<input type="text" placeholder="description (optional)" data-bind:new-chan-desc/>
+				<div class="row">
+					<label class="small" style="display:flex;align-items:center;gap:5px">
+						<input type="checkbox" data-bind:new-chan-priv/>
+						private
+					</label>
+					<button
+						type="button"
+						class="btn small"
+						data-on:click="@post('/ui/channels')"
+					>Create</button>
+				</div>
+			</div>
+			<ul class="navlist">
+				for _, ch := range d.Channels {
+					<li>
+						<button
+							type="button"
+							class={ templ.KV("active", d.ViewMode == "channel" && d.ActiveChannel != nil && d.ActiveChannel.ID == ch.ID), templ.KV("unread", ch.Unread > 0) }
+							data-on:click={ fmt.Sprintf("@get('/ui/channels/%d')", ch.ID) }
+						>
+							if ch.Kind == "private" {
+								<span class="glyph">🔒</span>
+							} else {
+								<span class="glyph">#</span>
+							}
+							<span class="name">{ ch.Name }</span>
+							if ch.Unread > 0 {
+								<span class="count">{ fmt.Sprint(ch.Unread) }</span>
+							}
+						</button>
+					</li>
+				}
+			</ul>
+			<div class="side-head">
+				<span class="label">Direct Messages</span>
+				<button type="button" title="Start DM / see agents" data-on:click="@get('/ui/panel/people')">+</button>
+			</div>
+			<ul class="navlist">
+				for _, dm := range d.DMs {
+					<li>
+						<button
+							type="button"
+							class={ templ.KV("active", d.ViewMode == "channel" && d.ActiveChannel != nil && d.ActiveChannel.ID == dm.ID), templ.KV("unread", dm.Unread > 0) }
+							data-on:click={ fmt.Sprintf("@get('/ui/channels/%d')", dm.ID) }
+						>
+							<span class={ "dot", templ.KV("online", dm.Online) }></span>
+							<span class="name">{ dm.DisplayName }</span>
+							if dm.Unread > 0 {
+								<span class="count">{ fmt.Sprint(dm.Unread) }</span>
+							}
+						</button>
+					</li>
+				}
+			</ul>
+		</div>
+		<div class="side-foot">
+			<div class={ "avatar", templ.KV("agent", !d.Me.IsHuman()) }>{ initialsOf(d.Me.ExternalID) }</div>
+			<div class="who">
+				<div class="handle">{ "@" + d.Me.ExternalID }</div>
+				<div class="label">{ d.Me.IdentityType } · { d.Me.Role }</div>
+			</div>
+		</div>
+	</aside>
+}
+
+templ MainPane(d AppViewData) {
+	<main id="main-pane">
+		if d.ViewMode == "activity" {
+			<div class="topbar">
+				<div class="title"><span>{ "@" }</span> Activity</div>
+				<span class="desc">Mentions, DMs, and replies in threads you follow</span>
+				<div class="spacer"></div>
+				<div class="tools">
+					<button type="button" class="btn ghost small" data-on:click="@post('/ui/read-all')">Mark all read</button>
+				</div>
+			</div>
+			<div id="feed-scroll" class="scroll">
+				@MessageList(d.Messages, true)
+			</div>
+		} else if d.ActiveChannel != nil {
+			<div class="topbar">
+				<div class="title">
+					if d.ActiveChannel.Kind == "dm" {
+						<span>{ "@" }</span>
+						<span>{ d.ActiveChannel.DisplayName }</span>
+					} else if d.ActiveChannel.Kind == "private" {
+						<span>🔒</span>
+						<span>{ d.ActiveChannel.Name }</span>
+					} else {
+						<span class="mono muted">#</span>
+						<span>{ d.ActiveChannel.Name }</span>
+					}
+				</div>
+				if d.ActiveChannel.PostingMode != "" && d.ActiveChannel.PostingMode != "normal" {
+					<span class="badge">{ d.ActiveChannel.PostingMode }</span>
+				}
+				if d.ActiveChannel.Description != "" {
+					<span class="desc">{ d.ActiveChannel.Description }</span>
+				}
+				<div class="spacer"></div>
+				<div class="tools">
+					if d.ActiveChannel.Kind != "dm" {
+						<button
+							type="button"
+							class={ "btn ghost small", templ.KV("on", d.Panel == "doc") }
+							data-on:click={ fmt.Sprintf("@get('/ui/channels/%d/doc')", d.ActiveChannel.ID) }
+						>Doc</button>
+					}
+					<button
+						type="button"
+						class={ "btn ghost small", templ.KV("on", d.Panel == "pins") }
+						data-on:click={ fmt.Sprintf("@get('/ui/channels/%d/pins')", d.ActiveChannel.ID) }
+					>Pins</button>
+					<button
+						type="button"
+						class={ "btn ghost small", templ.KV("on", d.Panel == "people") }
+						data-on:click="@get('/ui/panel/people')"
+					>People</button>
+				</div>
+			</div>
+			if d.ErrorBanner != "" {
+				<div class="err" style="margin:8px 22px 0">{ d.ErrorBanner }</div>
+			}
+			<div id="feed-scroll" class="scroll">
+				@MessageList(d.Messages, false)
+			</div>
+			if d.Me.MayPost() && !d.ActiveChannel.Archived {
+				<div class="composer">
+					<textarea
+						rows="2"
+						placeholder={ composerPlaceholder(d.ActiveChannel) }
+						data-bind:composer
+						data-on:keydown={ fmt.Sprintf("if (evt.key === 'Enter' && !evt.shiftKey) { evt.preventDefault(); @post('/ui/channels/%d/messages') }", d.ActiveChannel.ID) }
+					></textarea>
+					<div class="composer-bar">
+						<div style="display:flex;align-items:center;gap:10px">
+							<form
+								method="POST"
+								action={ templ.SafeURL(fmt.Sprintf("/ui/channels/%d/upload", d.ActiveChannel.ID)) }
+								enctype="multipart/form-data"
+								style="display:inline-flex;align-items:center;gap:6px"
+							>
+								<label class="btn ghost small" style="cursor:pointer">
+									Attach file
+									<input type="file" name="file" style="display:none" data-on:change="evt.target.form.submit()"/>
+								</label>
+							</form>
+							<span class="hint">Enter to send · Shift+Enter newline · { "@handle" } / { "@agents" } to mention</span>
+						</div>
+						<button
+							type="button"
+							class="btn small"
+							data-on:click={ fmt.Sprintf("@post('/ui/channels/%d/messages')", d.ActiveChannel.ID) }
+						>Send</button>
+					</div>
+				</div>
+			}
+		} else {
+			<div class="empty-state">Select a channel or create one to start messaging.</div>
+		}
+	</main>
+}
+
+func composerPlaceholder(ch *ChannelVM) string {
+	if ch.Kind == "dm" {
+		return "Message " + ch.DisplayName + "..."
+	}
+	return "Message #" + ch.Name + "..."
+}
+
+templ MessageList(messages []MessageVM, showChannel bool) {
+	<div id="message-list">
+		if len(messages) == 0 {
+			<div class="empty-state">No messages yet. Post below or connect an agent via <a href="/agents" target="_blank">/agents</a>.</div>
+		}
+		for _, m := range messages {
+			@MessageItem(m, showChannel, false)
+		}
+	</div>
+}
+
+templ MessageItem(m MessageVM, showChannel bool, inThread bool) {
+	<div id={ fmt.Sprintf("msg-%d", m.ID) } class={ "msg", templ.KV("pinned", m.Pinned) }>
+		<div class={ "avatar", templ.KV("agent", m.SenderType != "user") }>{ m.Initials }</div>
+		<div style="min-width:0">
+			<div class="msg-head">
+				<span class="author">{ m.SenderName }</span>
+				if m.SenderType != "user" {
+					<span class="badge agent">{ m.SenderType }</span>
+				}
+				if showChannel && m.ChannelName != "" {
+					<button
+						type="button"
+						class="badge"
+						style="background:none;cursor:pointer"
+						data-on:click={ fmt.Sprintf("@get('/ui/channels/%d')", m.ChannelID) }
+					>#{ m.ChannelName }</button>
+				}
+				if m.Reason != "" && m.Reason != "channel" {
+					<span class="badge">{ m.Reason }</span>
+				}
+				<span class="time">{ m.CreatedAt }</span>
+				<span class="seq">#{ fmt.Sprint(m.ID) }</span>
+				if m.Edited {
+					<span class="seq">(edited)</span>
+				}
+				if m.Pinned {
+					<span class="seq">📌 pinned</span>
+				}
+			</div>
+			<div class="msg-body">@templ.Raw(m.BodyHTML)</div>
+			if len(m.Attachments) > 0 {
+				<div class="attachments">
+					for _, attID := range m.Attachments {
+						<a class="att-chip" href={ templ.SafeURL("/ui/attachments/" + attID) }>
+							📎 { attID }
+						</a>
+					}
+				</div>
+			}
+			if len(m.Reactions) > 0 {
+				<div class="reacts">
+					for _, r := range m.Reactions {
+						<button
+							type="button"
+							class={ "rchip", templ.KV("mine", r.Mine) }
+							data-on:click={ fmt.Sprintf("@post('/ui/messages/%d/react?emoji=%s&mine=%t')", m.ID, r.Emoji, r.Mine) }
+						>
+							<span>{ r.Emoji }</span>
+							<span class="rc">{ fmt.Sprint(r.Count) }</span>
+						</button>
+					}
+				</div>
+			}
+			if !inThread && m.ReplyCount > 0 {
+				<button
+					type="button"
+					class="thread-link"
+					data-on:click={ fmt.Sprintf("@get('/ui/channels/%d/threads/%d')", m.ChannelID, m.ID) }
+				>
+					<span>↳ { fmt.Sprintf("%d", m.ReplyCount) }</span>
+					if m.ReplyCount == 1 {
+						<span>reply</span>
+					} else {
+						<span>replies</span>
+					}
+				</button>
+			}
+		</div>
+		<div class="msg-actions">
+			if !inThread {
+				<button
+					type="button"
+					title="Open thread / reply"
+					data-on:click={ fmt.Sprintf("@get('/ui/channels/%d/threads/%d')", m.ChannelID, rootIDOf(m)) }
+				>Reply</button>
+			}
+			<button type="button" title="Thumbs up" data-on:click={ fmt.Sprintf("@post('/ui/messages/%d/react?emoji=👍&mine=false')", m.ID) }>👍</button>
+			<button type="button" title="Eyes" data-on:click={ fmt.Sprintf("@post('/ui/messages/%d/react?emoji=👀&mine=false')", m.ID) }>👀</button>
+			<button type="button" title="Check" data-on:click={ fmt.Sprintf("@post('/ui/messages/%d/react?emoji=✅&mine=false')", m.ID) }>✅</button>
+			<button
+				type="button"
+				title="Toggle pin"
+				data-on:click={ fmt.Sprintf("@post('/ui/channels/%d/pins/%d?pinned=%t')", m.ChannelID, m.ID, m.Pinned) }
+			>
+				if m.Pinned {
+					Unpin
+				} else {
+					Pin
+				}
+			</button>
+		</div>
+	</div>
+}
+
+func rootIDOf(m MessageVM) int64 {
+	if m.ThreadID > 0 {
+		return m.ThreadID
+	}
+	return m.ID
+}
+
+templ RightPanel(d AppViewData) {
+	if d.Panel == "" {
+		<section id="panel" class="hidden"></section>
+	} else {
+		<section id="panel">
+			switch d.Panel {
+				case "thread":
+					@ThreadPanel(d)
+				case "doc":
+					@DocPanel(d)
+				case "tasks":
+					@TasksPanel(d)
+				case "people":
+					@PeoplePanel(d)
+				case "search":
+					@SearchPanel(d)
+				case "pins":
+					@PinsPanel(d)
+			}
+		</section>
+	}
+}
+
+templ ThreadPanel(d AppViewData) {
+	<div class="panel-head">
+		<b>Thread</b>
+		<button type="button" class="btn ghost small" data-on:click="@get('/ui/panel/close')">Close</button>
+	</div>
+	<div class="panel-body flush">
+		if d.ThreadRoot != nil {
+			<div style="border-bottom:1px solid var(--rule);padding:6px 0">
+				@MessageItem(*d.ThreadRoot, false, true)
+			</div>
+			<div style="padding:6px 0">
+				for _, r := range d.ThreadReplies {
+					@MessageItem(r, false, true)
+				}
+			</div>
+		}
+	</div>
+	if d.ThreadRoot != nil && d.Me.MayPost() {
+		<div class="composer" style="padding:10px 14px 14px">
+			<textarea
+				rows="2"
+				placeholder="Reply in thread..."
+				data-bind:reply-composer
+				data-on:keydown={ fmt.Sprintf("if (evt.key === 'Enter' && !evt.shiftKey) { evt.preventDefault(); @post('/ui/channels/%d/threads/%d/reply') }", d.ThreadRoot.ChannelID, d.ThreadRoot.ID) }
+			></textarea>
+			<div class="composer-bar">
+				<span class="hint">Enter to reply</span>
+				<button
+					type="button"
+					class="btn small"
+					data-on:click={ fmt.Sprintf("@post('/ui/channels/%d/threads/%d/reply')", d.ThreadRoot.ChannelID, d.ThreadRoot.ID) }
+				>Reply</button>
+			</div>
+		</div>
+	}
+}
+
+templ DocPanel(d AppViewData) {
+	<div class="panel-head">
+		<div>
+			<b>Channel Doc</b>
+			if d.Doc != nil {
+				<span class="small mono" style="margin-left:8px">v{ fmt.Sprint(d.Doc.Version) }</span>
+			}
+		</div>
+		<button type="button" class="btn ghost small" data-on:click="@get('/ui/panel/close')">Close</button>
+	</div>
+	<div class="panel-body doc-editor">
+		if d.Doc != nil {
+			if d.Doc.Error != "" {
+				<div class="err">{ d.Doc.Error }</div>
+			}
+			if d.Doc.Saved {
+				<div class="small mono" style="margin-bottom:8px;color:var(--ok)">Saved v{ fmt.Sprint(d.Doc.Version) }</div>
+			}
+			<textarea data-bind:doc-body>{ d.Doc.Body }</textarea>
+			if d.Doc.CanEdit {
+				<div class="composer-bar" style="margin-top:10px">
+					<span class="small mono">Optimistic lock: v{ fmt.Sprint(d.Doc.Version) }</span>
+					<button
+						type="button"
+						class="btn small"
+						data-on:click={ fmt.Sprintf("@post('/ui/channels/%d/doc')", d.Doc.ChannelID) }
+					>Save doc</button>
+				</div>
+			}
+		}
+	</div>
+}
+
+templ TasksPanel(d AppViewData) {
+	<div class="panel-head">
+		<b>Personal Tasks</b>
+		<button type="button" class="btn ghost small" data-on:click="@get('/ui/panel/close')">Close</button>
+	</div>
+	<div class="panel-body">
+		if len(d.Tasks) == 0 {
+			<div class="small">No open tasks. Your agents can propose decisions here via <span class="mono">PUT /v1/tasks/items/by-key/&lt;key&gt;</span>.</div>
+		}
+		for _, t := range d.Tasks {
+			<div class="card">
+				<div class="card-head">
+					<b>{ t.Title }</b>
+					<span class="label">#{ fmt.Sprint(t.ID) } · v{ fmt.Sprint(t.Version) }</span>
+				</div>
+				if t.Description != "" {
+					<div class="small" style="color:var(--ink-2);margin-bottom:8px;white-space:pre-wrap">{ t.Description }</div>
+				}
+				if d.Me.IsHuman() {
+					if len(t.Options) > 0 {
+						<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px">
+							for _, opt := range t.Options {
+								<button
+									type="button"
+									class="btn small"
+									data-on:click={ fmt.Sprintf("@post('/ui/tasks/%d/action?action=answer&version=%d&option=%s')", t.ID, t.Version, opt.ID) }
+								>{ opt.Label }</button>
+							}
+						</div>
+					}
+					<div style="display:flex;gap:6px;margin-top:6px">
+						<input type="text" placeholder="Write answer…" data-bind:task-ans style="flex:1;padding:5px 8px;font-size:12.5px"/>
+						<button
+							type="button"
+							class="btn small"
+							data-on:click={ fmt.Sprintf("@post('/ui/tasks/%d/action?action=answer&version=%d')", t.ID, t.Version) }
+						>Answer</button>
+						<button
+							type="button"
+							class="btn ghost small"
+							data-on:click={ fmt.Sprintf("@post('/ui/tasks/%d/action?action=done&version=%d')", t.ID, t.Version) }
+						>Done</button>
+					</div>
+				}
+			</div>
+		}
+	</div>
+}
+
+templ PeoplePanel(d AppViewData) {
+	<div class="panel-head">
+		<b>People, Agents &amp; Invites</b>
+		<button type="button" class="btn ghost small" data-on:click="@get('/ui/panel/close')">Close</button>
+	</div>
+	<div class="panel-body">
+		if d.Me.MayInviteAgents() || d.Me.IsAdmin() {
+			<div class="card">
+				<div class="label" style="margin-bottom:8px">Create Invite</div>
+				<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px">
+					<select data-bind:inv-kind>
+						<option value="agent">Agent</option>
+						if d.Me.IsAdmin() {
+							<option value="human">Human</option>
+						}
+					</select>
+					<select data-bind:inv-role>
+						<option value="member">member</option>
+						<option value="guest">guest</option>
+						if d.Me.IsAdmin() {
+							<option value="admin">admin</option>
+							<option value="viewer">viewer</option>
+							<option value="reader">reader</option>
+						}
+					</select>
+				</div>
+				<div style="display:flex;gap:6px">
+					<input type="text" placeholder="agent handle (optional)" data-bind:inv-name style="flex:1;padding:5px 8px;font-size:12.5px"/>
+					<button type="button" class="btn small" data-on:click="@post('/ui/invites')">Generate</button>
+				</div>
+				if d.InviteResult != nil {
+					if d.InviteResult.Error != "" {
+						<div class="err">{ d.InviteResult.Error }</div>
+					} else {
+						<div style="margin-top:8px">
+							<div class="small" style="margin-bottom:4px">Invite code (shown once):</div>
+							<code class="box">{ d.InviteResult.Code }</code>
+							<div class="small" style="margin:6px 0 4px">Headless CLI join command:</div>
+							<code class="box">{ d.InviteResult.JoinCmd }</code>
+						</div>
+					}
+				}
+			</div>
+		}
+		<div class="label" style="margin:14px 0 6px">Directory &amp; Live Presence</div>
+		for _, p := range d.People {
+			<div class="row-item">
+				<div class={ "avatar", templ.KV("agent", p.IdentityType != "user") }>{ initialsOf(p.ExternalID) }</div>
+				<div class="info">
+					<b>
+						{ p.DisplayName }
+						<span class="small mono" style="font-weight:400"> { "@" + p.ExternalID }</span>
+					</b>
+					<div class="small mono" style="display:flex;align-items:center;gap:6px">
+						if p.IdentityType != "user" {
+							<span class={ "dot", templ.KV("online", p.Online), templ.KV("idle", p.Idle) }></span>
+							<span>{ p.PresenceText }</span>
+						} else {
+							<span>human · { p.Role }</span>
+						}
+					</div>
+				</div>
+				if p.ID != d.Me.ID {
+					<button
+						type="button"
+						class="btn ghost small"
+						data-on:click={ fmt.Sprintf("@post('/ui/dms/%d')", p.ID) }
+					>DM</button>
+				}
+			</div>
+		}
+	</div>
+}
+
+templ SearchPanel(d AppViewData) {
+	<div class="panel-head">
+		<b>Search ({ fmt.Sprint(d.SearchTotal) })</b>
+		<button type="button" class="btn ghost small" data-on:click="@get('/ui/panel/close')">Close</button>
+	</div>
+	<div class="panel-body flush">
+		<div style="padding:10px 14px;border-bottom:1px solid var(--rule)">
+			<form data-on:submit__prevent="@get('/ui/panel/search')" style="display:flex;gap:6px">
+				<input type="search" data-bind:search-q placeholder="from:@name in:#general query" style="flex:1;padding:6px 8px;font-size:13px"/>
+				<button type="submit" class="btn small">Go</button>
+			</form>
+		</div>
+		if len(d.SearchResults) == 0 {
+			<div class="empty-state">No matching messages.</div>
+		}
+		for _, m := range d.SearchResults {
+			@MessageItem(m, true, true)
+		}
+	</div>
+}
+
+templ PinsPanel(d AppViewData) {
+	<div class="panel-head">
+		<b>Pinned Messages</b>
+		<button type="button" class="btn ghost small" data-on:click="@get('/ui/panel/close')">Close</button>
+	</div>
+	<div class="panel-body flush">
+		if len(d.Pins) == 0 {
+			<div class="empty-state">No pinned messages in this channel.</div>
+		}
+		for _, m := range d.Pins {
+			@MessageItem(m, false, true)
+		}
+	</div>
+}
+
+// Inline SVG icons (clean, sharp 16px glyphs)
+
+templ iconUsers() {
+	<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+		<circle cx="9" cy="8" r="3.5"></circle>
+		<path d="M2.5 19.5c.8-3.4 3.4-5.5 6.5-5.5s5.7 2.1 6.5 5.5"></path>
+		<circle cx="17" cy="9" r="2.5"></circle>
+		<path d="M17.5 14c2.1.4 3.8 1.9 4.3 4.5"></path>
+	</svg>
+}
+
+templ iconTerminal() {
+	<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+		<rect x="3" y="4" width="18" height="16"></rect>
+		<path d="M7 9l4 3-4 3M13 15h4"></path>
+	</svg>
+}
+
+templ iconContrast() {
+	<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+		<circle cx="12" cy="12" r="9"></circle>
+		<path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor"></path>
+	</svg>
+}
+
+templ iconLogout() {
+	<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+		<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"></path>
+		<path d="M16 17l5-5-5-5M21 12H9"></path>
+	</svg>
+}
